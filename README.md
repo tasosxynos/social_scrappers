@@ -2,6 +2,8 @@
 
 No-API scrapers for Reddit posts and YouTube comments. No accounts required, no API keys needed.
 
+All outputs land in `output_reddit/` and `output_yt/` with timestamped filenames so multiple runs don't overwrite each other. Reddit image posts are downloaded alongside their CSV.
+
 ---
 
 ## Reddit
@@ -12,36 +14,52 @@ Two-step pipeline: discover posts by keyword, then fetch their comments.
 
 | Script | Purpose |
 |---|---|
-| `scrape_pilots_no_api.py` | Search subreddits for posts matching keywords → CSV |
+| `scrape_pilots_no_api.py` | Search subreddits for posts matching keywords → CSV (+ images) |
 | `fetch_comments.py` | Fetch full comment threads for each post → JSON |
 
 ### Usage
 
 **Step 1 — find posts:**
 
-Edit the config block at the top of `scrape_pilots_no_api.py`:
-
-```python
-target_subreddits = ["AirlinePilots", "flying", "aviation"]
-search_queries    = ["industry", "salary", "union", "shortage", "career", "schedule"]
-```
-
 ```bash
-python scrape_pilots_no_api.py
-# Output: pilot_data_no_api.csv
+python scrape_pilots_no_api.py \
+  --keywords salary shortage career union \
+  --subreddits AirlinePilots flying aviation \
+  --limit 25
+# Output: output_reddit/reddit_<timestamp>.csv  (+ image files alongside)
 ```
 
 **Step 2 — fetch comments:**
 
 ```bash
-python fetch_comments.py
-# Input:  pilot_data_no_api.csv
-# Output: pilot_conversations.json
+python fetch_comments.py --max-posts 50
+# Input:  output_reddit/reddit_<latest>.csv  (defaults to newest)
+# Output: output_reddit/reddit_<latest>.json
 ```
+
+### CLI Reference
+
+**`scrape_pilots_no_api.py`**
+
+| Flag | Default | Description |
+|---|---|---|
+| `--keywords` | `industry salary union shortage` | Search keywords |
+| `--subreddits` | `AirlinePilots flying aviation` | Subreddits to scan |
+| `--limit` | `25` | Max posts per search |
+| `--time-filter` | `year` | `hour`, `day`, `week`, `month`, `year`, `all` |
+| `--no-images` | off | Skip image downloads |
+
+**`fetch_comments.py`**
+
+| Flag | Default | Description |
+|---|---|---|
+| `--input` | newest `reddit_*.csv` | CSV from the search step |
+| `--output` | matches input timestamp | JSON output path |
+| `--max-posts` | unlimited | Process at most N posts |
 
 ### Output
 
-**`pilot_data_no_api.csv`** — one row per post:
+**`output_reddit/reddit_<timestamp>.csv`** — one row per post:
 
 | Column | Description |
 |---|---|
@@ -53,35 +71,24 @@ python fetch_comments.py
 | `Comments_Count` | Number of comments |
 | `URL` | Full post URL |
 | `Date` | Post date (YYYY-MM-DD) |
+| `Image_File` | Filename of downloaded image (empty if none) |
 
-**`pilot_conversations.json`** — one object per post:
+**`output_reddit/<post_id>.{jpg,png,gif,webp}`** — raw image files for image posts.
 
-```json
-{
-  "meta": {
-    "subreddit": "AirlinePilots",
-    "title": "...",
-    "url": "...",
-    "score": 142,
-    "date": "2024-11-03"
-  },
-  "post_text": "...",
-  "comments": ["comment text", "reply text", "..."]
-}
-```
+**`output_reddit/reddit_<timestamp>.json`** — one object per post, with `meta`, `post_text`, `comments`.
 
 ---
 
 ## YouTube
 
-Two-step pipeline: discover videos by keyword, then fetch their comments and replies.
+Two-step pipeline: discover videos by keyword, then fetch comments + description per video.
 
 ### Scripts
 
 | Script | Purpose |
 |---|---|
-| `search_yt.py` | Search YouTube for videos matching keywords → CSV |
-| `fetch_yt_comments.py` | Fetch comments + replies for each video → JSON + CSV |
+| `search_yt.py` | Search YouTube for videos matching keywords → CSV (basic metadata) |
+| `fetch_yt_comments.py` | Fetch comments + descriptions → JSON, enrich CSV with `description` |
 
 ### Usage
 
@@ -90,20 +97,17 @@ Two-step pipeline: discover videos by keyword, then fetch their comments and rep
 ```bash
 python search_yt.py \
   --keywords "aviation salary" "pilot career" "airline shortage" \
-  --max-videos 15 \
-  --output yt_videos.csv
+  --max-videos 15
+# Output: output_yt/youtube_<timestamp>.csv
 ```
 
-**Step 2 — fetch comments:**
+**Step 2 — fetch comments + descriptions:**
 
 ```bash
-python fetch_yt_comments.py \
-  --input yt_videos.csv \
-  --max-comments 200 \
-  --min-length 30 \
-  --min-score 2 \
-  --output-json yt_comments.json \
-  --output-csv yt_comments.csv
+python fetch_yt_comments.py --max-comments 100
+# Input:  output_yt/youtube_<latest>.csv
+# Output: output_yt/youtube_<latest>.json   (full comments)
+#         output_yt/youtube_<latest>.csv    (rewritten: unique videos + description, no comment rows)
 ```
 
 ### CLI Reference
@@ -114,22 +118,21 @@ python fetch_yt_comments.py \
 |---|---|---|
 | `--keywords` | required | One or more search terms |
 | `--max-videos` | `10` | Max videos returned per keyword |
-| `--output` | `yt_videos.csv` | Output CSV path |
+| `--output` | `output_yt/youtube_<timestamp>.csv` | Output CSV path |
 
 **`fetch_yt_comments.py`**
 
 | Flag | Default | Description |
 |---|---|---|
-| `--input` | `yt_videos.csv` | CSV from `search_yt.py` |
+| `--input` | newest `youtube_*.csv` | CSV from `search_yt.py` |
 | `--max-comments` | `100` | Max comments fetched per video |
 | `--min-length` | `0` | Drop comments shorter than N chars |
 | `--min-score` | `0` | Drop comments with fewer than N likes |
-| `--output-json` | `yt_comments.json` | JSON output path |
-| `--output-csv` | `yt_comments.csv` | CSV output path |
+| `--output-json` | matches input timestamp | JSON output path |
 
 ### Output
 
-**`yt_videos.csv`** — one row per video:
+**`output_yt/youtube_<timestamp>.csv`** — one row per unique video, **with description, no comments**:
 
 | Column | Description |
 |---|---|
@@ -137,39 +140,39 @@ python fetch_yt_comments.py \
 | `video_id` | YouTube video ID |
 | `title` | Video title |
 | `channel` | Channel name |
-| `duration_s` | Duration in seconds |
 | `view_count` | View count |
+| `like_count` | Like count |
 | `upload_date` | Upload date (YYYYMMDD) |
 | `url` | Full video URL |
+| `description` | Full video description |
 
-**`yt_comments.json`** — one object per video:
+**`output_yt/youtube_<timestamp>.json`** — one object per video with `meta` (incl. `description`) and `comments` (full list of `{text, author, likes, timestamp, is_reply, parent_id}`).
 
-```json
-{
-  "meta": {
-    "keyword": "aviation salary",
-    "video_id": "abc123",
-    "title": "...",
-    "channel": "...",
-    "view_count": 84200,
-    "like_count": 3100,
-    "upload_date": "20241015",
-    "url": "https://www.youtube.com/watch?v=abc123"
-  },
-  "comments": [
-    {
-      "text": "...",
-      "author": "...",
-      "likes": 47,
-      "timestamp": 1728950400,
-      "is_reply": false,
-      "parent_id": null
-    }
-  ]
-}
+---
+
+## Batch runner
+
+`batch_runs.py` replays the exact 5 + 5 keyword sets used to validate the scrapers, in one command.
+
+```bash
+python batch_runs.py                       # full pipeline (reddit + yt, all fetches)
+python batch_runs.py --only reddit         # reddit side only
+python batch_runs.py --only yt --no-fetch  # yt search runs only
+python batch_runs.py --yt-parallel         # parallelize the 5 yt comment fetches
+python batch_runs.py --max-posts 30        # cap each reddit fetch_comments run
 ```
 
-**`yt_comments.csv`** — one row per comment with video metadata repeated.
+The keyword sets are declared at the top of `batch_runs.py` — edit them there to change what gets scraped.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--only` | `both` | `reddit`, `yt`, or `both` |
+| `--no-fetch` | off | Skip the comment-fetch step on both sides |
+| `--reddit-limit` | `10` | Reddit posts per search |
+| `--yt-max-videos` | `5` | YouTube videos per keyword |
+| `--max-posts` | `50` | Cap each Reddit fetch_comments run (0 = no cap) |
+| `--yt-max-comments` | `100` | YouTube comments per video |
+| `--yt-parallel` | off | Run the 5 YouTube fetches concurrently |
 
 ---
 
@@ -181,6 +184,6 @@ pip install -r requirements.txt
 
 ## Notes
 
-- Reddit: uses the public `.json` endpoint — no OAuth, no account.
-- YouTube: uses `yt-dlp` in anonymous mode — no Google account, no cookies.
+- Reddit: uses the public `.json` endpoint — no OAuth, no account. Same-IP rate limit (HTTP 429) makes the Reddit fetch loop best left serial.
+- YouTube: uses `yt-dlp` in anonymous mode — no Google account, no cookies. The 5 fetches can be run in parallel safely.
 - Both scripts use randomised delays between requests to avoid rate limiting.

@@ -1,105 +1,126 @@
-import pandas as pd
-import requests
+import argparse
+import glob
 import json
+import os
 import time
 import random
 
-# --- CONFIGURATION ---
-INPUT_CSV = "pilot_data_no_api.csv"
-OUTPUT_JSON = "pilot_conversations.json"
+import pandas as pd
+import requests
 
-# User-Agent must mimic a real browser
+
+OUTPUT_DIR = "output_reddit"
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
 }
 
+
+def parse_args():
+    p = argparse.ArgumentParser(description="Fetch comments for posts discovered by scrape_pilots_no_api.py")
+    p.add_argument("--input", default=None,
+                   help="Input CSV (defaults to newest reddit_*.csv in output_reddit/)")
+    p.add_argument("--output", default=None,
+                   help="Output JSON (defaults to matching reddit_<timestamp>.json)")
+    p.add_argument("--max-posts", type=int, default=None,
+                   help="Limit number of posts to process")
+    return p.parse_args()
+
+
+def newest_input():
+    candidates = sorted(glob.glob(os.path.join(OUTPUT_DIR, "reddit_*.csv")))
+    if not candidates:
+        return None
+    return candidates[-1]
+
+
 def extract_comments(comment_list):
-    """
-    Recursively extracts text from a nested list of comments.
-    """
     texts = []
     for item in comment_list:
-        # data -> children -> data -> body
         if 'data' in item and 'body' in item['data']:
             texts.append(item['data']['body'])
-            
-            # If there are replies to this comment, fetch them too (optional)
-            # Reddit nests replies under "replies" -> "data" -> "children"
             replies = item['data'].get('replies', "")
             if replies and isinstance(replies, dict):
                 children = replies.get('data', {}).get('children', [])
                 texts.extend(extract_comments(children))
     return texts
 
-# 1. Load the posts we found in the previous step
-try:
-    df = pd.read_csv(INPUT_CSV)
-    print(f"Loaded {len(df)} posts from {INPUT_CSV}")
-except FileNotFoundError:
-    print(f"Error: Could not find {INPUT_CSV}. Run the first script again.")
-    exit()
 
-all_data = []
+def main():
+    args = parse_args()
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
-# 2. Iterate through each URL
-print("Starting comment extraction (Press Ctrl+C to stop early)...")
+    input_csv = args.input or newest_input()
+    if not input_csv or not os.path.exists(input_csv):
+        print(f"Error: no input CSV found. Run scrape_pilots_no_api.py first.")
+        return
 
-for index, row in df.iterrows():
-    original_url = row['URL']
-    # Ensure URL ends with trailing slash before adding .json
-    clean_url = original_url.rstrip("/") + ".json"
-    
-    print(f"[{index + 1}/{len(df)}] Fetching: {row['Title'][:40]}...")
+    if args.output:
+        output_json = args.output
+    else:
+        base = os.path.basename(input_csv).replace(".csv", ".json")
+        output_json = os.path.join(OUTPUT_DIR, base)
 
-    try:
-        response = requests.get(clean_url, headers=HEADERS)
-        
-        # Handle Rate Limiting
-        if response.status_code == 429:
-            print("  ! Rate limit hit. Sleeping for 30 seconds...")
-            time.sleep(30)
-            # Retry once
-            response = requests.get(clean_url, headers=HEADERS)
+    df = pd.read_csv(input_csv)
+    if args.max_posts:
+        df = df.head(args.max_posts)
+    print(f"Loaded {len(df)} posts from {input_csv}")
 
-        if response.status_code != 200:
-            print(f"  ! Failed (Status: {response.status_code})")
-            continue
+    all_data = []
+    print("Starting comment extraction (Press Ctrl+C to stop early)...")
 
-        json_data = response.json()
-        
-        # Reddit JSON structure:
-        # [0] -> The Post details
-        # [1] -> The Comments
-        if len(json_data) > 1:
-            comment_tree = json_data[1]['data']['children']
-            extracted_comments = extract_comments(comment_tree)
-        else:
-            extracted_comments = []
+    for index, row in df.iterrows():
+        original_url = row['URL']
+        clean_url = original_url.rstrip("/") + ".json"
 
-        # Structure the final data object
-        post_object = {
-            "meta": {
-                "subreddit": row['Subreddit'],
-                "title": row['Title'],
-                "url": original_url,
-                "score": int(row['Score']) if pd.notna(row['Score']) else 0,
-                "date": row['Date']
-            },
-            "post_text": row['Post_Text'],
-            "comments": extracted_comments # List of strings
-        }
-        
-        all_data.append(post_object)
+        title_preview = str(row['Title'])[:40] if pd.notna(row['Title']) else ""
+        print(f"[{index + 1}/{len(df)}] Fetching: {title_preview}...")
 
-        # IMPORTANT: Random sleep to act like a human
-        time.sleep(random.randint(2, 6))
+        try:
+            response = requests.get(clean_url, headers=HEADERS, timeout=20)
 
-    except Exception as e:
-        print(f"  ! Error parsing {original_url}: {e}")
+            if response.status_code == 429:
+                print("  ! Rate limit hit. Sleeping for 30 seconds...")
+                time.sleep(30)
+                response = requests.get(clean_url, headers=HEADERS, timeout=20)
 
-# 3. Save to JSON
-with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
-    json.dump(all_data, f, indent=4, ensure_ascii=False)
+            if response.status_code != 200:
+                print(f"  ! Failed (Status: {response.status_code})")
+                continue
 
-print(f"\nDone! Scraped comments for {len(all_data)} posts.")
-print(f"Data saved to: {OUTPUT_JSON}")
+            json_data = response.json()
+
+            if len(json_data) > 1:
+                comment_tree = json_data[1]['data']['children']
+                extracted_comments = extract_comments(comment_tree)
+            else:
+                extracted_comments = []
+
+            post_object = {
+                "meta": {
+                    "subreddit": row['Subreddit'],
+                    "title": row['Title'],
+                    "url": original_url,
+                    "score": int(row['Score']) if pd.notna(row['Score']) else 0,
+                    "date": row['Date'],
+                    "image_file": row.get('Image_File', "") if pd.notna(row.get('Image_File', "")) else "",
+                },
+                "post_text": row['Post_Text'] if pd.notna(row['Post_Text']) else "",
+                "comments": extracted_comments,
+            }
+
+            all_data.append(post_object)
+            time.sleep(random.randint(2, 6))
+
+        except Exception as e:
+            print(f"  ! Error parsing {original_url}: {e}")
+
+    with open(output_json, "w", encoding="utf-8") as f:
+        json.dump(all_data, f, indent=4, ensure_ascii=False)
+
+    print(f"\nDone! Scraped comments for {len(all_data)} posts.")
+    print(f"Data saved to: {output_json}")
+
+
+if __name__ == "__main__":
+    main()

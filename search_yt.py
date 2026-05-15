@@ -1,4 +1,5 @@
 import argparse
+import os
 import sys
 import time
 import random
@@ -7,11 +8,15 @@ import yt_dlp
 import pandas as pd
 
 
+OUTPUT_DIR = "output_yt"
+
+
 def parse_args():
     p = argparse.ArgumentParser(description="Search YouTube for videos by keyword")
     p.add_argument("--keywords", nargs="+", required=True, help="Search keywords")
     p.add_argument("--max-videos", type=int, default=10, help="Max videos per keyword (default: 10)")
-    p.add_argument("--output", default="yt_videos.csv", help="Output CSV (default: yt_videos.csv)")
+    p.add_argument("--output", default=None,
+                   help="Output CSV (defaults to output_yt/youtube_<timestamp>.csv)")
     return p.parse_args()
 
 
@@ -46,8 +51,12 @@ def search_videos(keyword, max_videos):
 
 def main():
     args = parse_args()
-    all_results = []
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    output = args.output or os.path.join(OUTPUT_DIR, f"youtube_{timestamp}.csv")
+
+    all_results = []
     for kw in args.keywords:
         print(f"Searching: '{kw}'...")
         results = search_videos(kw, args.max_videos)
@@ -66,8 +75,8 @@ def main():
     if dupes:
         print(f"  Dropped {dupes} duplicate video(s) across keywords")
 
-    df.to_csv(args.output, index=False)
-    print(f"\nSaved {len(df)} unique videos to '{args.output}'")
+    df.to_csv(output, index=False)
+    print(f"\nSaved {len(df)} unique videos to '{output}'")
 
 
 if __name__ == "__main__":
